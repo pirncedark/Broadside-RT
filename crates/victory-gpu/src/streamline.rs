@@ -3425,13 +3425,14 @@ pub(crate) fn before_target_draw(
     target: crate::object::This,
     pipeline: &crate::pipeline::host::HostPipeline,
     triangle: bool,
+    interface_composite: impl FnOnce() -> bool,
 ) {
     let Some(texture) = crate::resource::host_resource(target) else { return };
     let shown = texture.as_raw() as usize;
     if !SHOWN.iter().any(|s| s.load(Relaxed) == shown) {
         return;
     }
-    let composite = triangle && INTERFACE_COMPOSITE.iter().all(|hash| pipeline.stages.iter().any(|s| s.shader.is(hash)));
+    let composite = triangle && interface_composite();
     if !composite {
         HUD_COUNTS[HUD_OTHERS].fetch_add(1, Relaxed);
         static SEEN: Mutex<Vec<usize>> = Mutex::new(Vec::new());
@@ -3465,6 +3466,8 @@ pub(crate) fn before_target_draw(
     // ours stays a copy's destination; same size, one level, formats of one
     // family.
     unsafe { list.list.CopyResource(&copy, texture) };
+    // frame generation reads the full texture regardless of the interface scissor:
+    // one gpu copy of width * height * bytes per pixel, no traffic across the bus.
     list.keep(&copy);
     list.keep(texture);
     let mut pending = lock(&HUD_PENDING);

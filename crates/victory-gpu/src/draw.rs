@@ -6510,7 +6510,7 @@ impl State {
         if p.compute || p.mesh {
             return;
         }
-        crate::streamline::before_target_draw(list, target as This, p, triangle);
+        crate::streamline::before_target_draw(list, target as This, p, triangle, || self.interface_composite(p).is_some());
     }
 
     /// With `VICTORY_PIPELINE_PIECES=1`: names once per pipeline from pieces
