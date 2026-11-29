@@ -32,6 +32,11 @@ pub(crate) struct Placement {
     pub dest: Option<[f32; 4]>,
 }
 
+/// pixel edges shared by presentation and frame generation's gpu-only scene pass.
+pub(crate) fn scene_band(width: u32, height: u32) -> Option<(u32, u32)> {
+    if crate::aspect::cutscene_band() { band(16.0 / 9.0, width, height) } else { None }
+}
+
 impl Placement {
     pub const WHOLE: Placement = Placement { source: None, dest: None };
 
@@ -453,7 +458,12 @@ impl Composer {
             // The band the interface keeps at its console aspect on this
             // output: its share of the width (< 1 only on a wider screen),
             // 0 to leave the shader on its original path.
-            let fit = ui_band(width, height).map_or(0.0, |(_, band)| band as f32 / width as f32);
+            let scene_band = scene_band(width, height);
+            let fit = if scene_band.is_some() {
+                0.0
+            } else {
+                ui_band(width, height).map_or(0.0, |(_, band)| band as f32 / width as f32)
+            };
             // (the same band maths places the series x interface draw.)
             // the last six constants are the shader's band and HDR ones; all
             // zero but the fit with hdr off, which leaves the shader on its
@@ -477,8 +487,17 @@ impl Composer {
             list.IASetPrimitiveTopology(
                 windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
             );
+            // the scene stays on the card. shaders sample it directly into the band;
+            // only the bars need clearing (four bytes per pixel on a 10-bit chain).
+            let (left, drawn) = scene_band.unwrap_or((0, width));
+            if scene_band.is_some() {
+                use windows::Win32::Foundation::RECT;
+                let bar = |l, r| RECT { left: l as i32, top: 0, right: r as i32, bottom: height as i32 };
+                list.ClearRenderTargetView(rtv, &[0.0, 0.0, 0.0, 1.0], Some(&[bar(0, left), bar(left + drawn, width)]));
+            }
             list.RSSetViewports(&[D3D12_VIEWPORT {
-                Width: width as f32,
+                TopLeftX: left as f32,
+                Width: drawn as f32,
                 Height: height as f32,
                 MaxDepth: 1.0,
                 ..Default::default()
@@ -1149,6 +1168,12 @@ mod tests {
         assert!(r < 153 && b < 153, "red {r} and blue {b} should be next to nothing");
     }
 
+}
+
+#[cfg(test)]
+mod scene_tests {
+    use super::*;
+
     /// One plane, part of it shown (a dynamic resolution's source
     /// rectangle), then all of it in the right half of the screen.
     #[test]
@@ -1187,11 +1212,11 @@ mod tests {
             };
             resource.unwrap()
         };
-        let mut shown = |placement: Placement| -> [u8; 8] {
+        let mut shown = |placement: Placement, width: u32| {
             let list = host.new_list().unwrap();
             // Red, green, blue, white.
             let base = texture(4);
-            let output = texture(2);
+            let output = texture(u64::from(width));
             let (target, read) = (D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             let cmds = &list.list;
             // SAFETY: an open list and live textures of ours.
@@ -1203,30 +1228,36 @@ mod tests {
                     cmds.ClearRenderTargetView(rtv, color, Some(&[rect]));
                 }
                 cmds.ResourceBarrier(&[crate::host::transition(&base, target, read)]);
-                composer.record(host, 0, cmds, (&base, format, placement), None, &output, (2, 1), None).unwrap();
+                composer.record(host, 0, cmds, (&base, format, placement), None, &output, (width, 1), None).unwrap();
                 cmds.ResourceBarrier(&[crate::host::transition(&output, target, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
-                let (buffer, footprint) = crate::capture::read_back(&host.device, cmds, &output).unwrap();
+                let (buffer, footprint) = crate::screenshot::read_back(&host.device, cmds, &output, 0).unwrap();
                 list.close();
                 host.execute(&[&list]);
                 host.device.GetDeviceRemovedReason().unwrap();
                 let mut mapped = std::ptr::null_mut();
                 buffer.Map(0, None, Some(&mut mapped)).unwrap();
                 let start = mapped.cast::<u8>().add(footprint.Offset as usize);
-                let pixels = std::slice::from_raw_parts(start, 8).try_into().unwrap();
+                let pixels = std::slice::from_raw_parts(start, width as usize * 4).to_vec();
                 buffer.Unmap(0, None);
                 pixels
             }
         };
         // Texels 1 and 2 (green, blue) over the two pixels of the screen.
         assert_eq!(
-            shown(Placement { source: Some([1, 0, 3, 1]), dest: None }),
+            shown(Placement { source: Some([1, 0, 3, 1]), dest: None }, 2),
             [0, 255, 0, 255, 0, 0, 255, 255]
         );
         // The first texel alone, in the right half: black, then red.
         assert_eq!(
-            shown(Placement { source: Some([0, 0, 1, 1]), dest: Some([0.5, 0.0, 1.0, 1.0]) }),
+            shown(Placement { source: Some([0, 0, 1, 1]), dest: Some([0.5, 0.0, 1.0, 1.0]) }, 2),
             [0, 0, 0, 255, 255, 0, 0, 255]
         );
+        if crate::aspect::cutscene_band() {
+            let middle = Placement { source: Some([1, 0, 3, 1]), dest: None };
+            assert_eq!(shown(middle, 4), [0, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 0, 0, 0, 255]);
+            assert_eq!(super::scene_band(5120, 1440), Some((1280, 2560)));
+            assert_eq!(crate::aspect::target(), None);
+        }
     }
 }
 

@@ -6683,6 +6683,7 @@ impl State {
                 return None;
             }
             let (w, h) = crate::dxgi::display_size();
+            if crate::compose::scene_band(w, h).is_some() { return None; }
             crate::compose::ui_band(w, h)
         }))?;
         if self.depth != 0 {

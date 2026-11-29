@@ -28,10 +28,16 @@ const CONSOLE_ASPECT: f32 = 16.0 / 9.0;
 /// of two percent catches antialiasing-sized drift and nothing else.
 const ASPECT_TOLERANCE: f32 = 0.02;
 
+/// keep the original projection and fit the finished picture to 16:9 at present.
+pub(crate) fn cutscene_band() -> bool {
+    crate::asked_for!("VICTORY_CUTSCENE_BAND")
+}
+
 /// The width over height to render at, when the patch is on.
 pub(crate) fn target() -> Option<f32> {
     static TARGET: OnceLock<Option<f32>> = OnceLock::new();
     *TARGET.get_or_init(|| {
+        if cutscene_band() { return None; }
         let raw = std::env::var("VICTORY_ASPECT").ok()?;
         let raw = raw.trim();
         // Accept "5120x1440" as written, or the ratio itself.

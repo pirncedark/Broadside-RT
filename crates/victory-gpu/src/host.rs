@@ -14247,10 +14247,10 @@ impl ConvertedHudless {
         slot: usize,
         list: &ID3D12GraphicsCommandList,
         index: u32,
-        source: (&ID3D12Resource, DXGI_FORMAT),
+        source: (&ID3D12Resource, DXGI_FORMAT, crate::compose::Placement),
         (width, height): (u32, u32),
         format: DXGI_FORMAT,
-        compose: crate::hdr::Compose,
+        compose: Option<crate::hdr::Compose>,
     ) -> Option<ID3D12Resource> {
         if width == 0 || height == 0 {
             return None;
@@ -14307,11 +14307,11 @@ impl ConvertedHudless {
             host,
             slot,
             list,
-            (source.0, source.1, crate::compose::Placement::WHOLE),
+            source,
             None,
             &target,
             (width, height),
-            Some(crate::hdr::Compose { over_on: false, ..compose }),
+            compose,
         );
         // SAFETY: as above; back to its resting state whatever was recorded.
         unsafe {
@@ -15279,13 +15279,14 @@ impl Host {
         // Upstream's too: a base plane shown in part or placed elsewhere
         // (`placement`), or one the swap chain cannot take as it is (a
         // sampleable R11G11B10_FLOAT or R9G9B9E5).
-        let alone = hdr_compose || !placement[0].is_whole(desc.Width, desc.Height) || swap_format(desc.Format).is_none();
+        let banded = crate::compose::scene_band(desc.Width as u32, desc.Height).is_some();
+        let alone = banded || hdr_compose || !placement[0].is_whole(desc.Width, desc.Height) || swap_format(desc.Format).is_none();
         let single = if alone && planes.is_none() {
             crate::compose::view(&desc)
         } else {
             None
         };
-        if hdr_compose && planes.is_none() && single.is_none() {
+        if (hdr_compose || banded) && planes.is_none() && single.is_none() {
             // a plain copy of an unrelated format into the HDR10 buffer would be invalid
             // (and on the way down a plain copy would show the title's HDR codes as SDR)
             static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -15364,6 +15365,7 @@ impl Host {
             let made = if composer_aside_on() {
                 let Some(made) = composer_aside(format) else {
                     drop(presentation);
+                    if banded && overlay.is_none() { return None; }
                     return self.present_planes(texture, state_u32, None, frame, video);
                 };
                 made
@@ -15545,6 +15547,7 @@ impl Host {
                             (4, "display output: converting the title's HDR picture to SDR (the output is not HDR10)")
                         }
                         (Some(crate::hdr::Out::Pq), false) => (1, "display output: converting one plane to HDR10"),
+                        (None, false) if banded => (16, "display output: placing the scene in the middle at 16:9"),
                         _ => (2, "display output: compositing two planes (overlay active)"),
                     };
                     if first_time(bit) {
@@ -15570,26 +15573,25 @@ impl Host {
                     // (F1 can switch it off with the chain still ready): the
                     // presents give it to frame generation only then, and it
                     // is a second full-size composite each frame.
-                    if hdr_compose
-                        && crate::streamline::framegen_live()
-                        && let Some(compose) = out.map(|out| crate::hdr::Compose {
+                    if (hdr_compose || banded) && crate::streamline::framegen_live() {
+                        let compose = out.map(|out| crate::hdr::Compose {
                             base: base_space,
                             over: over_space,
                             over_on: false,
                             paper_nits: crate::hdr::paper_white_nits(),
                             out,
-                        })
-                    {
+                        });
                         // (the value the presents read below for this same frame)
                         let framegen_on = crate::streamline::framegen_wanted() != 0;
                         // (`index`: the back buffer this frame is composed into)
+                        let scene_place = if banded { placement[0] } else { crate::compose::Placement::WHOLE };
                         converted_hudless = if over_in.is_some() && framegen_on {
                             p.converted_hudless.record(
                                 self,
                                 compose_slot,
                                 list,
                                 index,
-                                (texture, base_fmt),
+                                (texture, base_fmt, scene_place),
                                 (width, height),
                                 format,
                                 compose,
@@ -15637,7 +15639,7 @@ impl Host {
                                     compose_slot,
                                     list,
                                     index,
-                                    (&scene, view),
+                                    (&scene, view, scene_place),
                                     (width, height),
                                     format,
                                     compose,
@@ -15814,7 +15816,7 @@ impl Host {
             // colour space then. Known before the list closes, so that both
             // kinds of frame generation leave out the colour without the
             // interface on such a frame.
-            let hdr_blend = composed && hdr_compose;
+            let hdr_blend = composed && (hdr_compose || banded);
             // Sampled-slot bitmask readback + GPU clear (once every SWEEP_EVERY frames).
             let sampled_copied = crate::sampled::on_present(self, list, frame);
             // FSR 3 frame generation: this frame's prepare dispatch, last in
@@ -15880,7 +15882,7 @@ impl Host {
             // FidelityFX's configuration went into the list. (Said once frame
             // generation is on, when the chain has it: while F1 has it off
             // nothing is converted for it, and the line would say so for good.)
-            if hdr_blend && !(crate::streamline::framegen_live() && crate::streamline::framegen_wanted() == 0) {
+            if hdr_compose && hdr_blend && !(crate::streamline::framegen_live() && crate::streamline::framegen_wanted() == 0) {
                 static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                 if !SAID.swap(true, Ordering::Relaxed) {
                     tracing::info!(

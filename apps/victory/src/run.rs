@@ -505,7 +505,9 @@ pub fn run(
                 std::env::set_var("VICTORY_UI_LETTERBOX", "16x9");
             }
         }
-        if is_wide {
+        if is_wide && std::env::var("VICTORY_CUTSCENE_BAND").as_deref() == Ok("1") {
+            println!("display        scene and interface centered at 16:9");
+        } else if is_wide {
             match std::env::var("VICTORY_UI_LETTERBOX").as_deref() {
                 Ok("0") => println!("display        interface stretched over the whole width (VICTORY_UI_LETTERBOX=0)"),
                 Ok(ratio) => println!("display        interface kept at {ratio} in the middle (VICTORY_UI_LETTERBOX)"),
