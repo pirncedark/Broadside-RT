@@ -18,8 +18,18 @@ $package = 'E002D624E3E7BA5CEDAB7211043C096FE8F555C30FF43500235A0686C7893F22'
 $module = 'A9B1C01727FA72763BEF8F604E44EC165CE1C98272DE00719572B766A11CF28F'
 $url = "https://github.com/dashdogy/MFG-Unlocker/releases/download/v$version/MFGUnlocker-v$version.zip"
 
+function Get-Sha256([string]$Path) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path))
+        try {
+            [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
+        } finally { $stream.Dispose() }
+    } finally { $sha.Dispose() }
+}
+
 $target = Join-Path $dir 'MFGUnlocker.dll'
-if ((Test-Path $target) -and (Get-FileHash $target -Algorithm SHA256).Hash -eq $module) {
+if ((Test-Path $target) -and (Get-Sha256 $target) -eq $module) {
     Write-Host "MFG Unlocker $version is already in $dir"
     exit 0
 }
@@ -33,7 +43,7 @@ try {
     } else {
         Invoke-WebRequest -Uri $url -OutFile $part -UseBasicParsing
     }
-    $hash = (Get-FileHash $part -Algorithm SHA256).Hash
+    $hash = (Get-Sha256 $part)
     if ($hash -ne $package) { throw "the zip is not the v$version release (SHA-256 $hash); not kept" }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [IO.Compression.ZipFile]::OpenRead($part)
@@ -48,7 +58,7 @@ try {
             if ($doc) { [IO.Compression.ZipFileExtensions]::ExtractToFile($doc, (Join-Path $dir $name), $true) }
         }
     } finally { $zip.Dispose() }
-    $hash = (Get-FileHash $dll -Algorithm SHA256).Hash
+    $hash = (Get-Sha256 $dll)
     if ($hash -ne $module) { Remove-Item $dll -Force; throw "MFGUnlocker.dll is not the v$version file (SHA-256 $hash); not kept" }
     Move-Item $dll $target -Force
 } finally {
